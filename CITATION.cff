@@ -1,13 +1,12 @@
 cff-version: 1.2.0
 title: "HeapLens: AI-Powered Java & Android Heap Dump Analyzer"
-message: "If you use HeapLens in your research, please cite it using this metadata."
+message: "If you use HeapLens in your research, please cite the paper below. For a specific software release, cite that release's DOI from the Zenodo archive."
 type: software
 authors:
   - given-names: Sachin
     family-names: Gupta
+    orcid: https://orcid.org/0009-0009-7422-4967
 doi: 10.5281/zenodo.19121302
-version: 1.0.9
-date-released: "2026-03-19"
 license: Apache-2.0
 repository-code: https://github.com/sachinkg12/heaplens
 keywords:
@@ -21,3 +20,18 @@ keywords:
   - AI
   - LLM
   - "VS Code"
+preferred-citation:
+  type: conference-paper
+  title: "HeapLens: An IDE-Integrated Tool for Heap Dump Analysis with In-Editor Source Bridging and LLM-Assisted Diagnosis"
+  authors:
+    - given-names: Sachin
+      family-names: Gupta
+      orcid: https://orcid.org/0009-0009-7422-4967
+  collection-title: "Companion Proceedings of the 2026 ACM SIGPLAN International Conference on Systems, Programming, Languages, and Applications: Software for Humanity"
+  publisher:
+    name: Association for Computing Machinery
+  year: 2026
+  month: 10
+  start: 80
+  end: 84
+  doi: 10.1145/3837729.3840479
