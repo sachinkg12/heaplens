@@ -210,7 +210,7 @@ pub fn parse_indexed_phase1_with_layout(
 }
 
 /// File-backed entry point: preserve the mapping for on-demand content analysis.
-/// As with HprofLoader, the input file must remain immutable while it is mapped.
+/// The mapping must have stable backing, as provided by [`crate::HprofLoader`].
 pub fn parse_indexed_phase1_mapped(
     mapping: Arc<memmap2::Mmap>,
     layout: Option<crate::object_layout::ObjectLayout>,

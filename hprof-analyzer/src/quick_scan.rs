@@ -425,6 +425,22 @@ mod tests {
         record(&mut out, 0x2c, &[]);
         out
     }
+
+    #[test]
+    fn mapped_heap_survives_source_truncation() {
+        let source = tempfile::NamedTempFile::new().unwrap();
+        let original = fixture(Some(8), 1024 * 1024);
+        std::fs::write(source.path(), &original).unwrap();
+        let mapping = crate::HprofLoader::new(source.path().into()).map_file().unwrap();
+
+        // Reuse the same inode after mapping. Restore its length before reading
+        // so a regression fails an assertion instead of faulting the test process.
+        source.as_file().set_len(0).unwrap();
+        source.as_file().set_len(original.len() as u64).unwrap();
+        assert_eq!(scan_shallow(&mapping).unwrap().summary.total_arrays, 1);
+        assert!(mapping[..] == original);
+    }
+
     #[test]
     fn shallow_sizes_have_a_hand_counted_oracle_and_no_retained_field() {
         for (kind, count, expected) in [

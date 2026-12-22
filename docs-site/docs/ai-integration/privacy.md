@@ -46,6 +46,8 @@ Keep credentials out of settings JSON, Git, command lines, screenshots, and logs
 
 ## Local structural caches
 
+While loading a dump, HeapLens creates a private temporary snapshot on the analysis host. It can contain the entire raw heap, including sensitive values, even for Quick Scan or Memory mode. Use a trusted temporary volume with appropriate storage protection. HeapLens releases the snapshot when the last mapping closes.
+
 Optional **Disk-backed references** persist private local structural indexes. These can contain HPROF metadata strings, class/field names, object identifiers, modeled sizes, array lengths, byte locations, reference relationships, component checksums and a full-content fingerprint of the capture. They do not store raw primitive-array buffers or duplicate-string previews. They are not encrypted or automatically uploaded by index construction; the original capture is still required.
 
 Completed indexes remain in the analysis host's platform cache directory for reuse, including on a remote extension host. Memory storage is the default and does not create these reusable indexes. Switching back to Memory does not delete existing indexes. Close all analyses using an entry before removing it; never modify a mapped index or capture. See [cache locations and cleanup](../api-reference/cli.md#disk-reference-storage).
