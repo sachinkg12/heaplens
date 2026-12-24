@@ -64,7 +64,9 @@ JSON reports are capped at 8 MiB including the final newline; over-limit reports
 | 5 | HeapQL parse/execution failure |
 | 6 | Existing/unwritable output or report-size limit |
 
-Runtime JSON errors are emitted on stderr with `schema_version`, `status: error`, `code`, `message`. Argument-parser errors use its normal stderr/help format. Crashes/OS kills have operating-system exit behavior rather than fabricated success. Keep dumps immutable during analysis; read-only mmap does not prevent another process from replacing/truncating the file.
+Runtime JSON errors are emitted on stderr with `schema_version`, `status: error`, `code`, `message`. Argument-parser errors use its normal stderr/help format. Crashes/OS kills have operating-system exit behavior rather than fabricated success.
+
+Use completed dumps and keep them stable during loading. HeapLens maps a private snapshot of each dump. If the temporary volume cannot clone the file, allow enough space for a complete temporary copy of each open dump.
 
 ## Validation
 

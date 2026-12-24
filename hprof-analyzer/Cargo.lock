@@ -504,6 +504,7 @@ dependencies = [
  "petgraph",
  "rayon",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

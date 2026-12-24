@@ -70,10 +70,11 @@ fn execute(scope:&Scope,call:Call,cancel:&Arc<AtomicBool>,options:&StorageOption
     match call.name.as_str(){
         "list_dumps"=>{ensure!(call.arguments.is_object() && call.arguments.as_object().unwrap().is_empty(),"Unexpected arguments");Ok(json!({"dumps":scope.allowed.iter().map(|f|json!({"dump_id":f.id})).collect::<Vec<_>>(),"privacy":"Only these launch-approved aliases are accessible. Metadata can contain sensitive names; the connected client may forward it."}))},
         "analyze_heap"=>{let p:Dump=serde_json::from_value(call.arguments)?;let file=scope.allowed(&p.dump_id)?;scope.states.lock().unwrap().clear();
-            let input=std::fs::File::open(&file.path)?;
+            let mut input=std::fs::File::open(&file.path)?;
             verify_handle(file,&input)?;
-            // Same read-only mapping contract as ordinary analysis; approved dumps must remain immutable.
-            let mapping=unsafe{memmap2::MmapOptions::new().map(&input)?};let mapping=Arc::new(mapping);
+            let mapping = hprof_analyzer::HprofLoader::new(file.path.clone())
+                .map_open_file(&mut input, &|| cancel.load(Ordering::Relaxed))?;
+            let mapping = Arc::new(mapping);
             let (one,two,report)=load_structure(mapping,options,cancel)?;ensure!(!cancel.load(Ordering::Relaxed),"Cancelled");
             let state:Arc<dyn HeapAnalysis>=Arc::new(IndexedAnalysisState::from_phases_cancellable(one,two,&||cancel.load(Ordering::Relaxed))?.with_storage_report(report));
             scope.allowed(&p.dump_id)?;verify_handle(file,&input)?;ensure!(!cancel.load(Ordering::Relaxed),"Cancelled");let generation=format!("A{}",scope.sequence.fetch_add(1,Ordering::Relaxed)+1);

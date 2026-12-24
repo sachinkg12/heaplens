@@ -429,7 +429,7 @@ fn analyze_heap_internal(
     eprintln!("[Progress] Step 1/4: Loading HPROF file...");
     let phase_start = Instant::now();
     let loader = HprofLoader::new(path.clone());
-    let raw_mmap = loader.map_file()
+    let raw_mmap = loader.map_file_cancellable(&|| cancel_token.load(Ordering::Relaxed))
         .with_context(|| format!("Failed to load HPROF file: {:?}", path))?;
     let mmap = Arc::new(raw_mmap);
     let file_loading_ms = phase_start.elapsed().as_millis() as u64;

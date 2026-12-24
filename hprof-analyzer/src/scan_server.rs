@@ -139,8 +139,12 @@ pub(crate) fn start(
         let _ = send_stdout(&progress);
         // Fail closed on malformed data. Do not forward parser bytes or local paths.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let file = std::fs::File::open(&path).map_err(|_|"Could not open local heap dump")?;
-            let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|_|"Could not map local heap dump")?;
+            let map = hprof_analyzer::HprofLoader::new(PathBuf::from(&path))
+                .map_file_cancellable(&|| token.load(Ordering::Relaxed))
+                .map_err(|error| match error {
+                    hprof_analyzer::HprofLoaderError::FileOpen { .. } => "Could not open local heap dump",
+                    _ => "Could not map local heap dump",
+                })?;
             scan_shallow_cancellable(&map, None, ScanLimits::default(), &||token.load(Ordering::Relaxed)).map_err(|e|match e {
                 ScanError::Cancelled => "cancelled",
                 ScanError::Unsupported => "Quick scan supports conventional HPROF 1.0.1 and 1.0.2. Use full analysis for other supported formats.",

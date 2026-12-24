@@ -1,6 +1,6 @@
 //! # hprof-analyzer
 //!
-//! A library for loading and analyzing Java HPROF files with zero-copy memory mapping.
+//! A library for loading and analyzing Java HPROF files from read-only snapshots.
 //!
 //! This crate provides a safe interface around memory-mapped file I/O for efficient
 //! parsing of large HPROF files without loading them entirely into RAM.
@@ -23,6 +23,7 @@ mod jvm_layout_profile;
 mod gc_root_regression;
 pub mod dominator;
 pub mod indexed;
+mod snapshot;
 
 /// Test helpers for building synthetic AnalysisState instances.
 /// Available for both unit tests and integration tests.
@@ -31,7 +32,7 @@ pub mod test_helpers;
 
 use anyhow::Result;
 use jvm_hprof::{parse_hprof, RecordTag, IdSize};
-use memmap2::{Mmap, MmapOptions};
+use memmap2::Mmap;
 use petgraph::{Graph, Directed, graph::NodeIndex};
 use petgraph::algo::dominators;
 use std::collections::HashMap;
@@ -62,56 +63,16 @@ pub enum HprofLoaderError {
     EmptyFile { path: PathBuf },
 }
 
-/// A loader for HPROF files that uses memory-mapped I/O for zero-copy access.
+/// Loads a private snapshot of a completed HPROF for read-only, memory-mapped parsing.
 ///
-/// # Safety Guarantees
+/// A read-only descriptor cannot stop another process from truncating the file.
+/// Keeping the mapped bytes independent of the source protects later reads, including
+/// on-demand queries. Keep the capture stable during intake. Metadata checks can
+/// detect some changes during a copy, but cannot guarantee an atomic capture.
 ///
-/// This struct provides a **safe** interface around `unsafe` memory mapping operations.
-/// The safety invariants are:
-///
-/// 1. **Read-only access**: The memory map is created with read-only permissions,
-///    preventing accidental modification of the underlying file.
-///
-/// 2. **Lifetime management**: The `Mmap` handle maintains the validity of the mapped
-///    memory region. The memory is automatically unmapped when the handle is dropped.
-///
-/// 3. **OS-level protection**: The operating system enforces read-only access at the
-///    page level, so even if unsafe code attempts to write, the OS will raise a
-///    segmentation fault rather than corrupting the file.
-///
-/// # Why `unsafe` is Used
-///
-/// The `memmap2::MmapOptions::map()` method is marked `unsafe` because:
-///
-/// - **Raw memory access**: It provides direct access to memory pages that are
-///   managed by the OS, bypassing Rust's normal ownership and borrowing rules.
-///
-/// - **Concurrent modification risk**: If the file is modified by another process
-///   while mapped, reading from the map could see inconsistent data. However, this
-///   is mitigated by:
-///     - Using read-only mapping (prevents our process from modifying it)
-///     - HPROF files are typically immutable once written
-///     - The file handle is kept open, preventing truncation on Unix systems
-///
-/// - **Platform-specific behavior**: Memory mapping behavior varies across platforms
-///   (Windows vs Unix), and the `unsafe` marker ensures developers are aware of
-///   platform-specific considerations.
-///
-/// # Performance Benefits
-///
-/// Memory mapping provides significant performance advantages:
-///
-/// - **Zero-copy**: Data is accessed directly from the OS page cache without
-///   copying into user-space buffers.
-///
-/// - **Lazy loading**: Pages are loaded on-demand via OS page faults, allowing
-///   efficient handling of files larger than available RAM.
-///
-/// - **OS optimization**: The OS can optimize page cache usage, prefetching,
-///   and memory pressure handling automatically.
-///
-/// - **Efficient for large files**: For multi-GB HPROF files, memory mapping avoids
-///   the memory overhead of loading the entire file into RAM.
+/// The loader tries a filesystem clone on macOS and Linux. The fallback copies
+/// the file in bounded chunks and needs temporary space up to the size of the
+/// dump. The snapshot lasts as long as the mapping.
 ///
 /// # Example
 ///
@@ -149,148 +110,45 @@ impl HprofLoader {
         Self { path }
     }
 
-    /// Memory-maps the HPROF file for zero-copy read-only access.
-    ///
-    /// This method creates a read-only memory mapping of the file, allowing
-    /// efficient access to large HPROF files without loading them entirely
-    /// into memory.
-    ///
-    /// # Safety
-    ///
-    /// While this method uses `unsafe` internally, it provides a **safe** interface
-    /// by ensuring:
-    ///
-    /// 1. The file is opened with read-only permissions
-    /// 2. The memory map is created as read-only
-    /// 3. The file handle is kept alive for the lifetime of the map
-    /// 4. Proper error handling for all failure cases
-    ///
-    /// The `unsafe` block is necessary because `MmapOptions::map()` is marked unsafe
-    /// due to the raw memory access it provides. However, our usage is safe because:
-    ///
-    /// - We only create read-only mappings
-    /// - We maintain the file handle to prevent truncation
-    /// - We validate the file exists and is readable before mapping
-    /// - We handle all error cases explicitly
-    ///
-    /// # Errors
-    ///
-    /// This method will return an error if:
-    /// - The file cannot be opened (permissions, doesn't exist, etc.)
-    /// - The file is empty (0 bytes)
-    /// - The memory mapping operation fails (OS-level error)
-    ///
-    /// # Returns
-    ///
-    /// Returns a `Result<Mmap>` containing the memory-mapped file handle.
-    /// The `Mmap` can be used as `&[u8]` for zero-copy parsing operations.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use hprof_analyzer::HprofLoader;
-    /// use std::path::PathBuf;
-    ///
-    /// # fn main() -> anyhow::Result<()> {
-    /// let loader = HprofLoader::new(PathBuf::from("heap.hprof"));
-    /// let mmap = loader.map_file()?;
-    ///
-    /// // Use the memory map as a byte slice
-    /// let first_byte = mmap[0];
-    /// println!("File size: {} bytes", mmap.len());
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// Map a private snapshot. Returns an error if the file cannot be opened,
+    /// is empty, or the snapshot cannot be created or mapped.
     pub fn map_file(&self) -> Result<Mmap, HprofLoaderError> {
-        log::debug!("Opening HPROF file: {:?}", self.path);
+        self.map_file_cancellable(&|| false)
+    }
 
-        // Open the file with read-only permissions.
-        // Keeping the file handle open prevents the file from being truncated
-        // or deleted while the memory map is active (on Unix systems).
-        let file = File::open(&self.path).map_err(|source| {
-            log::error!("Failed to open file: {:?}", self.path);
-            HprofLoaderError::FileOpen {
-                path: self.path.clone(),
-                source,
-            }
+    /// Like [`Self::map_file`], polling for cancellation between copy chunks.
+    pub fn map_file_cancellable(
+        &self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Mmap, HprofLoaderError> {
+        let mut file = File::open(&self.path).map_err(|source| HprofLoaderError::FileOpen {
+            path: self.path.clone(),
+            source,
         })?;
+        self.map_open_file(&mut file, cancelled)
+    }
 
-        // Get file metadata to check size before attempting to map.
-        // This provides a better error message for empty files.
-        let metadata = file.metadata().map_err(|source| {
-            log::error!("Failed to get file metadata: {:?}", self.path);
-            HprofLoaderError::FileOpen {
-                path: self.path.clone(),
-                source,
-            }
+    /// Snapshot an already verified handle without reopening its path. The copy
+    /// may reposition the handle. The path on this loader is used for diagnostics.
+    pub fn map_open_file(
+        &self,
+        file: &mut File,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Mmap, HprofLoaderError> {
+        let metadata = file.metadata().map_err(|source| HprofLoaderError::FileOpen {
+            path: self.path.clone(),
+            source,
         })?;
-
         if metadata.len() == 0 {
-            log::error!("File is empty: {:?}", self.path);
             return Err(HprofLoaderError::EmptyFile {
                 path: self.path.clone(),
             });
         }
 
-        log::debug!(
-            "Creating memory map for file: {:?} ({} bytes)",
-            self.path,
-            metadata.len()
-        );
-
-        // SAFETY: This unsafe block is safe because:
-        //
-        // 1. **Read-only mapping**: We create a read-only memory map, which means
-        //    the OS will prevent any writes to the mapped memory region. Even if
-        //    unsafe code attempts to write, the OS will raise a segmentation fault.
-        //
-        // 2. **File handle lifetime**: The `file` handle is kept alive (not dropped)
-        //    during the mapping operation. On Unix systems, this prevents the file
-        //    from being truncated or deleted while mapped. The `Mmap` handle will
-        //    maintain the mapping until it's dropped.
-        //
-        // 3. **No concurrent writes**: HPROF files are typically immutable once written.
-        //    We're opening the file read-only, so our process cannot modify it.
-        //    Other processes could theoretically modify it, but:
-        //      - This is rare for HPROF files (they're typically write-once)
-        //      - The OS page cache will handle consistency
-        //      - If this is a concern, file locking can be added
-        //
-        // 4. **Platform portability**: `memmap2` handles platform-specific differences
-        //    (Windows vs Unix) internally, so our usage is portable.
-        //
-        // 5. **Error handling**: We properly handle all error cases returned by `map()`.
-        //
-        // The `unsafe` marker exists because memory mapping provides raw access to
-        // OS-managed memory pages, bypassing Rust's normal safety guarantees. However,
-        // our specific usage pattern (read-only mapping of an immutable file) is safe.
-        let mmap_result = unsafe {
-            MmapOptions::new()
-                .map(&file)
-        };
-        
-        let mmap = mmap_result.map_err(|source| {
-            log::error!("Failed to create memory map: {:?}", self.path);
-            HprofLoaderError::MapCreation {
-                path: self.path.clone(),
-                source,
-            }
-        })?;
-
-        log::info!(
-            "Successfully mapped HPROF file: {:?} ({} bytes)",
-            self.path,
-            mmap.len()
-        );
-
-        // Note: We intentionally drop the `file` handle here. The memory map
-        // remains valid because:
-        // - On Unix: The file descriptor is kept open by the OS for the mapping
-        // - On Windows: The file handle is duplicated internally by memmap2
-        // The `Mmap` handle maintains the mapping's validity.
-        drop(file);
-
-        Ok(mmap)
+        snapshot::map(file, &metadata, cancelled).map_err(|source| HprofLoaderError::MapCreation {
+            path: self.path.clone(),
+            source,
+        })
     }
 
     /// Returns a reference to the path of the HPROF file.
@@ -2499,6 +2357,17 @@ mod tests {
         assert_eq!(&mmap[0..18], b"JAVA PROFILE 1.0.2");
 
         log::info!("Successfully mapped and verified {} bytes", mmap.len());
+    }
+
+    #[test]
+    fn snapshot_uses_the_verified_handle_instead_of_reopening_the_path() {
+        let mut approved = tempfile::tempfile().unwrap();
+        approved.write_all(b"approved").unwrap();
+        let mut replacement = tempfile::NamedTempFile::new().unwrap();
+        replacement.write_all(b"replacement").unwrap();
+        let loader = HprofLoader::new(replacement.path().into());
+        let mapping = loader.map_open_file(&mut approved, &|| false).unwrap();
+        assert_eq!(&mapping[..], b"approved");
     }
 
     /// Test that mapping an empty file returns an appropriate error.

@@ -11,7 +11,7 @@ The analyzer library is shared; command-line/server entry points adapt it to dif
 
 ## Pipeline
 
-1. Open a completed immutable HPROF and map it read-only.
+1. Open a completed HPROF and map a private snapshot read-only. Later writes to the original file cannot change the mapped bytes.
 2. Read metadata and allocation records, emitting partial record counts. Estimate full-analysis resource needs before allocating count-sized working tables.
 3. Build nodes and the shallow histogram. Hosts can show these results while graph-dependent values remain unavailable.
 4. Build retaining references, or load a verified disk-backed structure. Primitive bytes are not object edges merely because their values resemble IDs.
@@ -27,6 +27,10 @@ Packed object IDs map to node indexes. CSR stores edge offsets/targets contiguou
 `memmap2`, the HPROF parser, Rayon, serialization, and graph/dominator code have distinct roles; licenses/notices remain distributed with packages.
 
 ## Memory and disk storage
+
+Quick Scan and full analysis both use the analysis host's temporary directory for the snapshot. On macOS and Linux, HeapLens first tries a copy-on-write filesystem clone. Otherwise it copies the dump in bounded chunks. Allow up to one dump's worth of temporary space per open mapping, even in Memory mode. The operating system releases that space when the mapping closes.
+
+Keep the source stable during loading. The loader rejects short reads and detected changes in length or modification time. A writer can still change bytes during a copy without a detectable metadata change.
 
 Memory storage is the default and rebuilds the structure for each analysis. Optional Disk storage persists versioned structural indexes with mapped nodes, body/array catalogs and forward/reverse CSR references. Shared dictionaries and selectively encoded columns avoid expanding every persisted table before use. Writers use bounded batches; this does not make every phase constant-memory.
 
