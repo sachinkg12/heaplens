@@ -72,7 +72,7 @@ export const PROVIDER_REGISTRY: Record<string, ProviderDefinition> = {
     anthropic: {
         label: 'Anthropic (Claude)',
         defaultBaseUrl: 'https://api.anthropic.com',
-        defaultModel: 'claude-sonnet-4-20250514',
+        defaultModel: 'claude-sonnet-5-5',
         toolCalls: true,
         apiFormat: 'anthropic',
         extraHeaders: { 'anthropic-version': '2023-06-01' },
